@@ -1,0 +1,122 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+enum JobStatus {
+  QUEUED
+  RUNNING
+  FINALIZING
+  SUCCEEDED
+  FAILED
+}
+
+enum AspectRatio {
+  RATIO_16_9
+  RATIO_9_16
+  RATIO_1_1
+}
+
+enum VideoResolution {
+  RES_480P
+  RES_720P
+}
+
+enum CreditReason {
+  INITIAL_GRANT
+  JOB_DEBIT
+  JOB_REFUND
+  ADMIN_ADJUSTMENT
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  passwordHash String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  jobs          Job[]
+  creditEntries CreditLedger[]
+  rateBucket    RateLimitBucket?
+
+  @@map("users")
+}
+
+model Job {
+  id              String          @id @default(cuid())
+  userId          String
+  idempotencyKey  String
+  status          JobStatus       @default(QUEUED)
+
+  originalPrompt  String
+  enhancedPrompt  String?
+  finalPrompt     String
+  aspectRatio     AspectRatio
+  resolution      VideoResolution
+  durationSeconds Int
+
+  costCredits     Int
+  providerName    String
+  modelEndpointId String
+  providerJobId   String?         @unique
+  attempt         Int             @default(0)
+  maxAttempts     Int             @default(3)
+  nextRetryAt     DateTime?
+
+  storageKey      String?
+  contentType     String?
+  fileSizeBytes   Int?
+  failureCode     String?
+  failureReason   String?
+  lastError       String?
+
+  submittedAt     DateTime?
+  runningAt       DateTime?
+  finalizingAt    DateTime?
+  completedAt     DateTime?
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+
+  user          User           @relation(fields: [userId], references: [id], onDelete: Restrict)
+  creditEntries CreditLedger[]
+
+  @@unique([userId, idempotencyKey])
+  @@index([userId, createdAt])
+  @@index([status, runningAt])
+  @@index([status, finalizingAt])
+  @@index([status, createdAt])
+  @@map("jobs")
+}
+
+model CreditLedger {
+  id        String       @id @default(cuid())
+  userId    String
+  jobId     String?
+  delta     Int
+  reason    CreditReason
+  note      String?
+  createdAt DateTime     @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+  job  Job? @relation(fields: [jobId], references: [id], onDelete: Restrict)
+
+  @@unique([jobId, reason])
+  @@index([userId, createdAt])
+  @@map("credit_ledger")
+}
+
+model RateLimitBucket {
+  userId       String   @id
+  tokens       Float
+  lastRefillAt DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("rate_limit_buckets")
+}

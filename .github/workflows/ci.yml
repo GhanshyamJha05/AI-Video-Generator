@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    env:
+      DATABASE_URL: "file:./ci.db"
+      AUTH_SECRET: "ci-auth-secret-at-least-32-characters-long"
+      INTERNAL_CRON_SECRET: "ci-internal-cron-secret"
+      ENABLE_DEMO_AUTH: "false"
+      VIDEO_PROVIDER: "mock"
+      FAL_KEY: ""
+      FAL_MODEL_ENDPOINT_ID: "fal-ai/bytedance/seedance/v1/pro/fast/text-to-video"
+      MODERATION_PROVIDER: "mock"
+      ENHANCE_PROVIDER: "mock"
+      STORAGE_DRIVER: "local"
+      STORAGE_LOCAL_DIR: "./storage/ci-videos"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+      - run: npm ci
+      - run: npx prisma generate
+      - run: npm run lint
+      - run: npx tsc --noEmit
+      - run: npm test
+      - run: npm run build
