@@ -113,13 +113,11 @@ async function failAndRefundJob(params: {
 }
 
 async function dispatchToProvider(job: Job): Promise<void> {
-  const env = getEnv();
   const provider = getVideoProvider();
   const startMs = Date.now();
   const attemptNumber = job.attempt + 1;
 
   try {
-    const webhookUrl = env.FAL_WEBHOOK_URL.trim() || undefined;
     const submitResult = await provider.submit({
       jobId: job.id,
       prompt: job.finalPrompt,
@@ -131,7 +129,6 @@ async function dispatchToProvider(job: Job): Promise<void> {
             : "1:1",
       resolution: job.resolution === "RES_720P" ? "720p" : "480p",
       durationSeconds: job.durationSeconds,
-      webhookUrl,
     });
     const latency = Date.now() - startMs;
 
@@ -543,15 +540,42 @@ export async function syncJobById(
             statusCode: statusResult.retryable ? 503 : 422,
           }),
         );
-        await failAndRefundJob({
-          jobId: job.id,
-          expectedStatuses: ["QUEUED", "RUNNING"],
-          failureCode: classified.code,
-          failureReason: classified.message,
-          providerJobId: job.providerJobId,
-          attempt: job.attempt,
-          latency,
-        });
+        if (classified.classification === "retryable" && job.attempt < job.maxAttempts) {
+          const backoffMs = computeBackoffMs(job.attempt, {
+            baseMs: 1000,
+            maxMs: 30_000,
+            jitterFactor: 0.2,
+          });
+          const nextRetryAt = new Date(Date.now() + backoffMs);
+          await prisma.job.updateMany({
+            where: { id: job.id, status: job.status, providerJobId: job.providerJobId },
+            data: {
+              status: "QUEUED",
+              providerJobId: null,
+              nextRetryAt,
+              lastError: classified.message,
+            },
+          });
+          logger.warn({
+            event: "job_run_retry_scheduled",
+            job_id: job.id,
+            provider_job_id: job.providerJobId,
+            attempt: job.attempt,
+            latency,
+            error_code: classified.code,
+            error_message: classified.message,
+          });
+        } else {
+          await failAndRefundJob({
+            jobId: job.id,
+            expectedStatuses: ["QUEUED", "RUNNING"],
+            failureCode: classified.code,
+            failureReason: classified.message,
+            providerJobId: job.providerJobId,
+            attempt: job.attempt,
+            latency,
+          });
+        }
       } else if (statusResult.state === "COMPLETED") {
         const lock = await prisma.job.updateMany({
           where: { id: job.id, status: { in: ["QUEUED", "RUNNING"] } },

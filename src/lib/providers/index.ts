@@ -1,4 +1,5 @@
 import { getEnv } from "@/lib/env";
+import { FalVideoProvider } from "@/lib/providers/fal";
 import { MockVideoProvider } from "@/lib/providers/mock";
 import type { VideoProvider } from "@/lib/providers/types";
 
@@ -19,9 +20,11 @@ export function getVideoProvider(): VideoProvider {
         modelEndpointId: "mock/seedance-fast-t2v",
       });
     case "fal":
-      throw new Error(
-        "FalVideoProvider is scheduled for Milestone 2. Set VIDEO_PROVIDER=mock for Milestone 1.",
-      );
+      return new FalVideoProvider({
+        apiKey: env.FAL_KEY,
+        modelEndpointId: env.FAL_MODEL_ENDPOINT_ID,
+        webhookUrl: env.FAL_WEBHOOK_URL,
+      });
   }
 }
 
