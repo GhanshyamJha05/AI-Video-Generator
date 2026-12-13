@@ -19,6 +19,15 @@ interface UserDto {
   balance: number;
 }
 
+interface CreditEntryDto {
+  id: string;
+  jobId: string | null;
+  delta: number;
+  reason: string;
+  note: string | null;
+  createdAt: string;
+}
+
 interface ClipForgeStudioProps {
   initialUser: UserDto | null;
   initialJobs: JobDto[];
@@ -125,6 +134,9 @@ export function ClipForgeStudio({
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const pendingIdemKeyRef = useRef<string | null>(null);
+  const [ledgerOpen, setLedgerOpen] = useState(false);
+  const [ledgerEntries, setLedgerEntries] = useState<CreditEntryDto[]>([]);
+  const [ledgerLoading, setLedgerLoading] = useState(false);
 
   const [activeJobId, setActiveJobId] = useState<string | null>(
     initialJobs.find((j) => j.status === "queued" || j.status === "running")?.id ??
@@ -233,6 +245,28 @@ export function ClipForgeStudio({
     setUser(null);
     setJobs([]);
     setActiveJobId(null);
+    setLedgerOpen(false);
+    setLedgerEntries([]);
+  }
+
+  async function handleToggleLedger() {
+    const next = !ledgerOpen;
+    setLedgerOpen(next);
+    if (!next) return;
+    setLedgerLoading(true);
+    try {
+      const res = await fetch("/api/credits", { cache: "no-store" });
+      if (res.ok) {
+        const data = (await res.json()) as {
+          balance: number;
+          entries: CreditEntryDto[];
+        };
+        setLedgerEntries(data.entries);
+        setUser((prev) => (prev ? { ...prev, balance: data.balance } : prev));
+      }
+    } finally {
+      setLedgerLoading(false);
+    }
   }
 
   async function handleEnhancePrompt() {
@@ -439,9 +473,13 @@ export function ClipForgeStudio({
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
-          <div className="rounded-full border border-amber-400/30 bg-amber-400/10 px-3.5 py-1.5 text-xs font-medium text-amber-200 tabular-nums">
+          <button
+            type="button"
+            onClick={handleToggleLedger}
+            className="min-h-[36px] rounded-full border border-amber-400/30 bg-amber-400/10 px-3.5 py-1.5 text-xs font-medium text-amber-200 tabular-nums transition hover:bg-amber-400/20 focus-visible:outline-2 focus-visible:outline-amber-400"
+          >
             Credits: <span className="font-mono font-semibold text-amber-300">{user.balance}</span>
-          </div>
+          </button>
           <span className="hidden text-xs text-zinc-400 sm:inline">
             {user.email}
           </span>
@@ -454,6 +492,46 @@ export function ClipForgeStudio({
           </button>
         </div>
       </header>
+
+      {ledgerOpen && (
+        <section className="mt-4 rounded-2xl border border-zinc-800 bg-[#121216] p-4">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-white">Credit Ledger</h2>
+            <button
+              type="button"
+              onClick={() => setLedgerOpen(false)}
+              className="text-xs text-zinc-400 hover:text-zinc-200"
+            >
+              Close
+            </button>
+          </div>
+          {ledgerLoading ? (
+            <p className="mt-2 text-xs text-zinc-400">Loading credit history...</p>
+          ) : ledgerEntries.length === 0 ? (
+            <p className="mt-2 text-xs text-zinc-400">No ledger entries yet.</p>
+          ) : (
+            <div className="mt-3 max-h-56 overflow-y-auto divide-y divide-zinc-800/80 text-xs">
+              {ledgerEntries.map((entry) => (
+                <div key={entry.id} className="flex items-center justify-between gap-3 py-2">
+                  <div className="min-w-0">
+                    <span className="font-mono text-zinc-200">{entry.reason}</span>
+                    {entry.note && (
+                      <p className="truncate text-zinc-400">{entry.note}</p>
+                    )}
+                  </div>
+                  <span
+                    className={`font-mono font-semibold tabular-nums ${
+                      entry.delta >= 0 ? "text-emerald-300" : "text-amber-300"
+                    }`}
+                  >
+                    {entry.delta >= 0 ? `+${entry.delta}` : entry.delta}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
 
       <div className="mt-6 grid gap-6 lg:grid-cols-12">
         <section className="rounded-2xl border border-zinc-800 bg-[#121216] p-4 sm:p-5 lg:col-span-5">

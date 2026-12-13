@@ -299,12 +299,21 @@ export async function createAndSubmitJob(
   }
 
   const finalPrompt = (parsed.enhancedPrompt?.trim() || parsed.prompt.trim());
-  const modDecision = await moderatePrompt(finalPrompt);
-  if (!modDecision.allowed) {
+  const originalMod = await moderatePrompt(parsed.prompt);
+  if (!originalMod.allowed) {
     throw new ModerationRejectedError(
-      modDecision.reasons.join("; ") || "Prompt rejected by moderation policy",
-      modDecision.reasons,
+      originalMod.reasons.join("; ") || "Prompt rejected by moderation policy",
+      originalMod.reasons,
     );
+  }
+  if (finalPrompt !== parsed.prompt) {
+    const finalMod = await moderatePrompt(finalPrompt);
+    if (!finalMod.allowed) {
+      throw new ModerationRejectedError(
+        finalMod.reasons.join("; ") || "Prompt rejected by moderation policy",
+        finalMod.reasons,
+      );
+    }
   }
 
   const costCredits = calculateJobCostCredits(
@@ -315,59 +324,83 @@ export async function createAndSubmitJob(
   await assertDailySpendWithinCeiling(costCredits);
   await consumeUserRateLimitToken(userId);
 
-  const txResult = await prisma.$transaction(async (tx) => {
-    const now = new Date();
-    // Row lock on User serializes concurrent debits for the same user in Postgres & SQLite
-    await tx.user.update({
-      where: { id: userId },
-      data: { updatedAt: now },
-      select: { id: true },
-    });
+  let txResult: { job: Job; created: boolean };
+  try {
+    txResult = await prisma.$transaction(async (tx) => {
+      const now = new Date();
+      // Row lock on User serializes concurrent debits for the same user in Postgres & SQLite
+      await tx.user.update({
+        where: { id: userId },
+        data: { updatedAt: now },
+        select: { id: true },
+      });
 
-    const existing = await tx.job.findUnique({
-      where: {
-        userId_idempotencyKey: {
+      const existing = await tx.job.findUnique({
+        where: {
+          userId_idempotencyKey: {
+            userId,
+            idempotencyKey: parsed.idempotencyKey,
+          },
+        },
+      });
+      if (existing) {
+        return { job: existing, created: false };
+      }
+
+      const balance = await getDerivedBalance(tx, userId);
+      if (balance < costCredits) {
+        throw new InsufficientCreditsError(balance, costCredits);
+      }
+
+      const createdJob = await tx.job.create({
+        data: {
           userId,
           idempotencyKey: parsed.idempotencyKey,
+          status: "QUEUED",
+          originalPrompt: parsed.prompt,
+          enhancedPrompt: parsed.enhancedPrompt ?? null,
+          finalPrompt,
+          aspectRatio: toPrismaAspectRatio(parsed.aspectRatio),
+          resolution: toPrismaResolution(parsed.resolution),
+          durationSeconds: parsed.durationSeconds,
+          costCredits,
+          providerName: provider.name,
+          modelEndpointId: provider.modelEndpointId,
+          attempt: 0,
+          maxAttempts: env.JOB_MAX_ATTEMPTS,
         },
-      },
-    });
-    if (existing) {
-      return { job: existing, created: false };
-    }
+      });
 
-    const balance = await getDerivedBalance(tx, userId);
-    if (balance < costCredits) {
-      throw new InsufficientCreditsError(balance, costCredits);
-    }
-
-    const createdJob = await tx.job.create({
-      data: {
+      await appendJobDebitInTx(tx, {
         userId,
-        idempotencyKey: parsed.idempotencyKey,
-        status: "QUEUED",
-        originalPrompt: parsed.prompt,
-        enhancedPrompt: parsed.enhancedPrompt ?? null,
-        finalPrompt,
-        aspectRatio: toPrismaAspectRatio(parsed.aspectRatio),
-        resolution: toPrismaResolution(parsed.resolution),
-        durationSeconds: parsed.durationSeconds,
+        jobId: createdJob.id,
         costCredits,
-        providerName: provider.name,
-        modelEndpointId: provider.modelEndpointId,
-        attempt: 0,
-        maxAttempts: env.JOB_MAX_ATTEMPTS,
-      },
-    });
+      });
 
-    await appendJobDebitInTx(tx, {
-      userId,
-      jobId: createdJob.id,
-      costCredits,
+      return { job: createdJob, created: true };
     });
-
-    return { job: createdJob, created: true };
-  });
+  } catch (err) {
+    // Handle concurrent unique race cleanly if DB raises P2002 on idempotencyKey
+    if (
+      typeof err === "object" &&
+      err !== null &&
+      "code" in err &&
+      (err as { code: string }).code === "P2002"
+    ) {
+      const existing = await prisma.job.findUnique({
+        where: {
+          userId_idempotencyKey: {
+            userId,
+            idempotencyKey: parsed.idempotencyKey,
+          },
+        },
+      });
+      if (existing) {
+        return serializeJob(existing);
+      }
+    }
+    throw err;
+  }
 
   if (txResult.created) {
     logger.info({

@@ -2,13 +2,14 @@
 
 AI text-to-video web application built with Next.js (App Router), strict TypeScript, Tailwind CSS, and Prisma (SQLite in dev, PostgreSQL-ready).
 
-## Features (Current Status: Milestone 3 Complete)
+## Features (All 4 Milestones Implemented)
 
 - **Auth & Sessions**: Email/password registration and login (`scrypt` + HMAC-SHA256 `HttpOnly` cookie), plus optional dev demo sign-in (`ENABLE_DEMO_AUTH=true`).
-- **Append-Only Credit Ledger**: Derived user balances (`SUM(delta)`), atomic debit on job creation keyed by client `idempotencyKey`, and single-refund guarantee on terminal failure.
+- **Append-Only Credit Ledger**: Derived user balances (`SUM(delta)`), atomic debit on job creation keyed by client `idempotencyKey` (concurrent double-submits cannot double-charge), single-refund guarantee on terminal failure (`@@unique([jobId, reason])`), and `GET /api/credits` ledger history.
 - **Job State Machine**: Guarded transitions (`QUEUED -> RUNNING -> FINALIZING -> SUCCEEDED | FAILED`) with retry classification, capped exponential backoff, and stuck-job reaper (`reapStuckJobs()`).
 - **Provider Abstraction**: `VideoProvider` interface (`submit`, `getStatus`, `getResult`, `cancel`) with both `MockVideoProvider` (`VIDEO_PROVIDER=mock`) and `FalVideoProvider` (`VIDEO_PROVIDER=fal`, targeting `FAL_MODEL_ENDPOINT_ID` from config).
 - **Webhook Verification**: `POST /api/webhooks/fal` verifies Ed25519 signatures against `https://rest.fal.ai/.well-known/jwks.json` (±300s timestamp window) and reconciles via `provider.getStatus()` / `provider.getResult()` rather than trusting webhook bodies directly.
+- **Moderation & Rate Limits**: Fail-closed OpenAI moderation (`omni-moderation-latest`) with configurable `MODERATION_THRESHOLD`, clear rejection reasons before touching credits or providers, per-user DB token bucket (`429` + `Retry-After`), hard caps on duration (`3s`/`5s`/`8s`) and resolution (`480p`/`720p`), and global daily spend ceiling with structured warning logs.
 - **Prompt Enhancer & Studio UI**: `POST /api/prompts/enhance` expands short prompts into shot descriptions (subject, action, camera movement, lighting, style) while keeping the original editable; mobile-first UI supports `16:9`, `9:16`, `1:1`, `480p`/`720p`, `3s`/`5s`/`8s`, and a "My Videos" gallery with status, duration, cost, download links, and failure reasons.
 - **Storage Abstraction**: `Storage` interface with `LocalDiskStorage` keyed by `jobId`, serving verified video files through `/api/jobs/[id]/video`.
 
@@ -93,7 +94,9 @@ See [`.env.example`](.env.example) for the complete list. Required at boot (vali
 2. Set `DATABASE_URL="postgresql://user:pass@host:5432/clipforge"` in `.env`.
 3. Regenerate migrations for Postgres (`npx prisma migrate deploy` or fresh `prisma migrate dev`) and run `npx prisma generate`. All queries use standard Prisma transactions and explicit `orderBy` without SQLite-specific SQL.
 
-## Known Limitations (Milestone 3)
+## Known Limitations
 
-- OpenAI fail-closed moderation (`MODERATION_PROVIDER=openai`) and full Milestone 4 limit/abuse integration tests are scheduled for Milestone 4.
-- Storage currently implements `LocalDiskStorage` only (S3/R2 adapter can be added behind `Storage`).
+- Storage currently implements `LocalDiskStorage` for dev; an S3 or R2 adapter needs to be added behind `Storage` (`src/lib/storage/types.ts`) for multi-instance production deployments.
+- Stuck-job reaping runs via `POST /api/internal/reap` (external cron/scheduler) plus opportunistic sweeps and a dev server interval (`src/instrumentation.ts`).
+- Live `fal.ai` generation and OpenAI moderation/enhancement require `FAL_KEY` and `OPENAI_API_KEY` in `.env` (not committed).
+- Prisma migrations in `prisma/migrations/` were generated for SQLite and must be regenerated when switching `provider = "postgresql"`.
