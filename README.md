@@ -2,13 +2,14 @@
 
 AI text-to-video web application built with Next.js (App Router), strict TypeScript, Tailwind CSS, and Prisma (SQLite in dev, PostgreSQL-ready).
 
-## Features (Current Status: Milestone 2 Complete)
+## Features (Current Status: Milestone 3 Complete)
 
 - **Auth & Sessions**: Email/password registration and login (`scrypt` + HMAC-SHA256 `HttpOnly` cookie), plus optional dev demo sign-in (`ENABLE_DEMO_AUTH=true`).
 - **Append-Only Credit Ledger**: Derived user balances (`SUM(delta)`), atomic debit on job creation keyed by client `idempotencyKey`, and single-refund guarantee on terminal failure.
 - **Job State Machine**: Guarded transitions (`QUEUED -> RUNNING -> FINALIZING -> SUCCEEDED | FAILED`) with retry classification, capped exponential backoff, and stuck-job reaper (`reapStuckJobs()`).
 - **Provider Abstraction**: `VideoProvider` interface (`submit`, `getStatus`, `getResult`, `cancel`) with both `MockVideoProvider` (`VIDEO_PROVIDER=mock`) and `FalVideoProvider` (`VIDEO_PROVIDER=fal`, targeting `FAL_MODEL_ENDPOINT_ID` from config).
 - **Webhook Verification**: `POST /api/webhooks/fal` verifies Ed25519 signatures against `https://rest.fal.ai/.well-known/jwks.json` (±300s timestamp window) and reconciles via `provider.getStatus()` / `provider.getResult()` rather than trusting webhook bodies directly.
+- **Prompt Enhancer & Studio UI**: `POST /api/prompts/enhance` expands short prompts into shot descriptions (subject, action, camera movement, lighting, style) while keeping the original editable; mobile-first UI supports `16:9`, `9:16`, `1:1`, `480p`/`720p`, `3s`/`5s`/`8s`, and a "My Videos" gallery with status, duration, cost, download links, and failure reasons.
 - **Storage Abstraction**: `Storage` interface with `LocalDiskStorage` keyed by `jobId`, serving verified video files through `/api/jobs/[id]/video`.
 
 ## Setup
@@ -92,8 +93,7 @@ See [`.env.example`](.env.example) for the complete list. Required at boot (vali
 2. Set `DATABASE_URL="postgresql://user:pass@host:5432/clipforge"` in `.env`.
 3. Regenerate migrations for Postgres (`npx prisma migrate deploy` or fresh `prisma migrate dev`) and run `npx prisma generate`. All queries use standard Prisma transactions and explicit `orderBy` without SQLite-specific SQL.
 
-## Known Limitations (Milestone 2)
+## Known Limitations (Milestone 3)
 
-- Prompt enhancement UI/endpoint and OpenAI moderation (`MODERATION_PROVIDER=openai`) are scheduled for Milestones 3–4.
-- Mobile-optimized generation UI and enriched "My videos" gallery are scheduled for Milestone 3.
+- OpenAI fail-closed moderation (`MODERATION_PROVIDER=openai`) and full Milestone 4 limit/abuse integration tests are scheduled for Milestone 4.
 - Storage currently implements `LocalDiskStorage` only (S3/R2 adapter can be added behind `Storage`).

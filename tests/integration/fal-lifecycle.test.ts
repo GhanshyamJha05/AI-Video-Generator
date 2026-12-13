@@ -78,6 +78,7 @@ describe("FalVideoProvider failure, retry, and refund integration", () => {
   it("retries transient 503 on submit and succeeds once upstream recovers", async () => {
     const user = await createUser(50);
     let submitCalls = 0;
+    const recoveredReqId = `fal-req-${Date.now()}`;
 
     setVideoProviderForTests(
       new FalVideoProvider({
@@ -96,7 +97,7 @@ describe("FalVideoProvider failure, retry, and refund integration", () => {
                 { status: 503 },
               );
             }
-            return new Response(JSON.stringify({ request_id: "fal-req-recovered" }), {
+            return new Response(JSON.stringify({ request_id: recoveredReqId }), {
               status: 200,
             });
           }
@@ -129,7 +130,7 @@ describe("FalVideoProvider failure, retry, and refund integration", () => {
     });
 
     const afterRetry = await syncJobById(job.id, user.id);
-    expect(afterRetry.providerJobId).toBe("fal-req-recovered");
+    expect(afterRetry.providerJobId).toBe(recoveredReqId);
     expect(afterRetry.attempt).toBe(2);
 
     const running = await syncJobById(job.id, user.id);
