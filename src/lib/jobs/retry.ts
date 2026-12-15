@@ -2,28 +2,6 @@ import { ProviderError } from "@/lib/errors";
 
 export type ErrorClassification = "retryable" | "terminal";
 
-const RETRYABLE_FAL_ERROR_TYPES = new Set([
-  "request_timeout",
-  "startup_timeout",
-  "runner_scheduling_failure",
-  "runner_connection_timeout",
-  "runner_disconnected",
-  "runner_connection_refused",
-  "runner_connection_error",
-  "runner_incomplete_response",
-  "runner_server_error",
-  "internal_error",
-]);
-
-const TERMINAL_FAL_ERROR_TYPES = new Set([
-  "bad_request",
-  "client_disconnected",
-  "client_cancelled",
-  "validation_error",
-  "moderation_rejected",
-  "content_policy_violation",
-]);
-
 export interface ClassifiedError {
   classification: ErrorClassification;
   code: string;
@@ -32,26 +10,23 @@ export interface ClassifiedError {
 
 export function classifyError(err: unknown): ClassifiedError {
   if (err instanceof ProviderError) {
+    const code =
+      err.errorType?.toUpperCase() ??
+      (err.statusCode !== undefined ? `PROVIDER_HTTP_${err.statusCode}` : undefined) ??
+      (err.isTimeout ? "PROVIDER_TIMEOUT" : "PROVIDER_ERROR");
+
     if (err.isTimeout) {
       return {
         classification: "retryable",
-        code: err.errorType ?? "PROVIDER_TIMEOUT",
+        code,
         message: err.message,
       };
     }
 
-    if (err.errorType && TERMINAL_FAL_ERROR_TYPES.has(err.errorType)) {
+    if (err.retryable !== undefined) {
       return {
-        classification: "terminal",
-        code: err.errorType.toUpperCase(),
-        message: err.message,
-      };
-    }
-
-    if (err.errorType && RETRYABLE_FAL_ERROR_TYPES.has(err.errorType)) {
-      return {
-        classification: "retryable",
-        code: err.errorType.toUpperCase(),
+        classification: err.retryable ? "retryable" : "terminal",
+        code,
         message: err.message,
       };
     }
@@ -60,14 +35,14 @@ export function classifyError(err: unknown): ClassifiedError {
       if (err.statusCode === 429 || err.statusCode === 408 || err.statusCode >= 500) {
         return {
           classification: "retryable",
-          code: `PROVIDER_HTTP_${err.statusCode}`,
+          code,
           message: err.message,
         };
       }
       if (err.statusCode >= 400 && err.statusCode < 500) {
         return {
           classification: "terminal",
-          code: `PROVIDER_HTTP_${err.statusCode}`,
+          code,
           message: err.message,
         };
       }
@@ -75,7 +50,7 @@ export function classifyError(err: unknown): ClassifiedError {
 
     return {
       classification: "retryable",
-      code: err.errorType ?? "PROVIDER_ERROR",
+      code,
       message: err.message,
     };
   }

@@ -5,6 +5,8 @@ import {
   calculateJobCostCredits,
   type CreateJobInput,
   createJobRequestSchema,
+  fromPrismaAspectRatio,
+  fromPrismaResolution,
   type JobDto,
   serializeJob,
   toPrismaAspectRatio,
@@ -13,7 +15,6 @@ import {
 import { getEnv } from "@/lib/env";
 import {
   InsufficientCreditsError,
-  ModerationRejectedError,
   NotFoundError,
   ProviderError,
 } from "@/lib/errors";
@@ -22,9 +23,18 @@ import { classifyError, computeBackoffMs } from "@/lib/jobs/retry";
 import { isTerminalStatus } from "@/lib/jobs/state-machine";
 import { assertDailySpendWithinCeiling, consumeUserRateLimitToken } from "@/lib/limits";
 import { logger } from "@/lib/logger";
-import { moderatePrompt } from "@/lib/moderation";
+import { assertPromptAllowed } from "@/lib/moderation";
 import { getVideoProvider } from "@/lib/providers";
 import { getStorage } from "@/lib/storage";
+
+function nextRetryDateForAttempt(attempt: number): Date {
+  const backoffMs = computeBackoffMs(attempt, {
+    baseMs: 1000,
+    maxMs: 30_000,
+    jitterFactor: 0.2,
+  });
+  return new Date(Date.now() + backoffMs);
+}
 
 async function failAndRefundJob(params: {
   jobId: string;
@@ -121,13 +131,8 @@ async function dispatchToProvider(job: Job): Promise<void> {
     const submitResult = await provider.submit({
       jobId: job.id,
       prompt: job.finalPrompt,
-      aspectRatio:
-        job.aspectRatio === "RATIO_16_9"
-          ? "16:9"
-          : job.aspectRatio === "RATIO_9_16"
-            ? "9:16"
-            : "1:1",
-      resolution: job.resolution === "RES_720P" ? "720p" : "480p",
+      aspectRatio: fromPrismaAspectRatio(job.aspectRatio),
+      resolution: fromPrismaResolution(job.resolution),
       durationSeconds: job.durationSeconds,
     });
     const latency = Date.now() - startMs;
@@ -162,12 +167,7 @@ async function dispatchToProvider(job: Job): Promise<void> {
     const classified = classifyError(err);
 
     if (classified.classification === "retryable" && attemptNumber < job.maxAttempts) {
-      const backoffMs = computeBackoffMs(attemptNumber, {
-        baseMs: 1000,
-        maxMs: 30_000,
-        jitterFactor: 0.2,
-      });
-      const nextRetryAt = new Date(Date.now() + backoffMs);
+      const nextRetryAt = nextRetryDateForAttempt(attemptNumber);
 
       const updated = await prisma.job.updateMany({
         where: {
@@ -299,21 +299,9 @@ export async function createAndSubmitJob(
   }
 
   const finalPrompt = (parsed.enhancedPrompt?.trim() || parsed.prompt.trim());
-  const originalMod = await moderatePrompt(parsed.prompt);
-  if (!originalMod.allowed) {
-    throw new ModerationRejectedError(
-      originalMod.reasons.join("; ") || "Prompt rejected by moderation policy",
-      originalMod.reasons,
-    );
-  }
+  await assertPromptAllowed(parsed.prompt);
   if (finalPrompt !== parsed.prompt) {
-    const finalMod = await moderatePrompt(finalPrompt);
-    if (!finalMod.allowed) {
-      throw new ModerationRejectedError(
-        finalMod.reasons.join("; ") || "Prompt rejected by moderation policy",
-        finalMod.reasons,
-      );
-    }
+    await assertPromptAllowed(finalPrompt);
   }
 
   const costCredits = calculateJobCostCredits(
@@ -571,15 +559,11 @@ export async function syncJobById(
           new ProviderError(statusResult.errorMessage, {
             errorType: statusResult.errorCode,
             statusCode: statusResult.retryable ? 503 : 422,
+            retryable: statusResult.retryable,
           }),
         );
         if (classified.classification === "retryable" && job.attempt < job.maxAttempts) {
-          const backoffMs = computeBackoffMs(job.attempt, {
-            baseMs: 1000,
-            maxMs: 30_000,
-            jitterFactor: 0.2,
-          });
-          const nextRetryAt = new Date(Date.now() + backoffMs);
+          const nextRetryAt = nextRetryDateForAttempt(job.attempt);
           await prisma.job.updateMany({
             where: { id: job.id, status: job.status, providerJobId: job.providerJobId },
             data: {

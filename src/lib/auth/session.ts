@@ -114,13 +114,25 @@ export function buildSessionCookieHeaderOptions(
   };
 }
 
-export async function getSessionUserFromCookies(): Promise<AuthUser | null> {
-  const cookieStore = await cookies();
-  const raw = cookieStore.get(SESSION_COOKIE_NAME)?.value;
-  if (!raw) {
+export function buildClearSessionCookieHeaderOptions(request?: Request) {
+  return {
+    name: SESSION_COOKIE_NAME,
+    value: "",
+    httpOnly: true,
+    sameSite: "lax" as const,
+    path: "/",
+    secure: isSecureRequest(request),
+    maxAge: 0,
+  };
+}
+
+async function resolveSessionUser(
+  rawToken: string | undefined,
+): Promise<AuthUser | null> {
+  if (!rawToken) {
     return null;
   }
-  const payload = verifySessionToken(raw);
+  const payload = verifySessionToken(rawToken);
   if (!payload) {
     return null;
   }
@@ -128,36 +140,27 @@ export async function getSessionUserFromCookies(): Promise<AuthUser | null> {
     where: { id: payload.userId },
     select: { id: true, email: true },
   });
-  if (!user) {
-    return null;
-  }
-  return { userId: user.id, email: user.email };
+  return user ? { userId: user.id, email: user.email } : null;
+}
+
+export async function getSessionUserFromCookies(): Promise<AuthUser | null> {
+  const cookieStore = await cookies();
+  return resolveSessionUser(cookieStore.get(SESSION_COOKIE_NAME)?.value);
 }
 
 export async function requireAuth(request?: NextRequest): Promise<AuthUser> {
-  let rawToken: string | undefined;
-  if (request) {
-    rawToken = request.cookies.get(SESSION_COOKIE_NAME)?.value;
-  } else {
-    const cookieStore = await cookies();
-    rawToken = cookieStore.get(SESSION_COOKIE_NAME)?.value;
-  }
+  const rawToken = request
+    ? request.cookies.get(SESSION_COOKIE_NAME)?.value
+    : (await cookies()).get(SESSION_COOKIE_NAME)?.value;
 
   if (!rawToken) {
     throw new UnauthorizedError("Authentication required");
   }
-  const payload = verifySessionToken(rawToken);
-  if (!payload) {
+  const user = await resolveSessionUser(rawToken);
+  if (!user) {
     throw new UnauthorizedError("Invalid or expired session");
   }
-  const user = await prisma.user.findUnique({
-    where: { id: payload.userId },
-    select: { id: true, email: true },
-  });
-  if (!user) {
-    throw new UnauthorizedError("User account not found");
-  }
-  return { userId: user.id, email: user.email };
+  return user;
 }
 
 export async function ensureDemoUser(): Promise<{ id: string; email: string }> {

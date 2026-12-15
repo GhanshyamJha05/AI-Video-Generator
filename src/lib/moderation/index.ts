@@ -143,3 +143,16 @@ export async function moderatePrompt(
 
   return { allowed: true, reasons: [] };
 }
+
+export async function assertPromptAllowed(
+  prompt: string,
+  options?: ModeratePromptOptions,
+): Promise<void> {
+  const decision = await moderatePrompt(prompt, options);
+  if (!decision.allowed) {
+    throw new ModerationRejectedError(
+      decision.reasons.join("; ") || "Prompt rejected by moderation policy",
+      decision.reasons,
+    );
+  }
+}

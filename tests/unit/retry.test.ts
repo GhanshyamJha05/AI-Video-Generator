@@ -20,6 +20,7 @@ describe("retry classifier and backoff", () => {
       classifyError(
         new ProviderError("runner failure", {
           errorType: "runner_scheduling_failure",
+          retryable: true,
         }),
       ).classification,
     ).toBe("retryable");
@@ -31,6 +32,7 @@ describe("retry classifier and backoff", () => {
         new ProviderError("invalid prompt", {
           statusCode: 422,
           errorType: "bad_request",
+          retryable: false,
         }),
       ).classification,
     ).toBe("terminal");
@@ -39,6 +41,7 @@ describe("retry classifier and backoff", () => {
         new ProviderError("safety rejection", {
           statusCode: 400,
           errorType: "moderation_rejected",
+          retryable: false,
         }),
       ).classification,
     ).toBe("terminal");

@@ -70,6 +70,25 @@ const RETRYABLE_ERROR_TYPES = new Set([
   "internal_error",
 ]);
 
+const TERMINAL_ERROR_TYPES = new Set([
+  "bad_request",
+  "client_disconnected",
+  "client_cancelled",
+  "validation_error",
+  "moderation_rejected",
+  "content_policy_violation",
+]);
+
+function classifyFalRetryable(status: number, errorType?: string): boolean {
+  if (errorType && TERMINAL_ERROR_TYPES.has(errorType)) {
+    return false;
+  }
+  if (errorType && RETRYABLE_ERROR_TYPES.has(errorType)) {
+    return true;
+  }
+  return status === 429 || status === 408 || status >= 500;
+}
+
 export interface FalVideoProviderOptions {
   apiKey: string;
   modelEndpointId: string;
@@ -170,9 +189,11 @@ export class FalVideoProvider implements VideoProvider {
     if (!response.ok) {
       const headerErrorType = response.headers.get("x-fal-error-type") ?? undefined;
       const extracted = extractFalErrorMessage(rawText, response.status);
+      const errorType = extracted.errorType ?? headerErrorType;
       throw new ProviderError(extracted.message, {
         statusCode: response.status,
-        errorType: extracted.errorType ?? headerErrorType,
+        errorType,
+        retryable: classifyFalRetryable(response.status, errorType),
       });
     }
 
@@ -257,7 +278,7 @@ export class FalVideoProvider implements VideoProvider {
         state: "FAILED",
         errorMessage: parsed.data.error,
         errorCode: errorType,
-        retryable: Boolean(errorType && RETRYABLE_ERROR_TYPES.has(errorType)),
+        retryable: classifyFalRetryable(422, errorType),
       });
     }
 

@@ -1,8 +1,8 @@
 import { z } from "zod";
 import { MAX_PROMPT_CHARS } from "@/lib/domain/types";
 import { getEnv } from "@/lib/env";
-import { ModerationRejectedError, ProviderError } from "@/lib/errors";
-import { moderatePrompt } from "@/lib/moderation";
+import { ProviderError } from "@/lib/errors";
+import { assertPromptAllowed } from "@/lib/moderation";
 
 export const enhancePromptInputSchema = z.object({
   prompt: z
@@ -33,14 +33,7 @@ export async function enhancePrompt(
   options?: EnhancePromptOptions,
 ): Promise<{ originalPrompt: string; enhancedPrompt: string }> {
   const { prompt } = enhancePromptInputSchema.parse({ prompt: rawPrompt });
-
-  const modDecision = await moderatePrompt(prompt);
-  if (!modDecision.allowed) {
-    throw new ModerationRejectedError(
-      modDecision.reasons.join("; ") || "Prompt rejected by moderation policy",
-      modDecision.reasons,
-    );
-  }
+  await assertPromptAllowed(prompt);
 
   const env = getEnv();
   if (env.ENHANCE_PROVIDER === "mock") {

@@ -74,15 +74,22 @@ export class ProviderError extends Error {
   readonly statusCode?: number;
   readonly errorType?: string;
   readonly isTimeout: boolean;
+  readonly retryable?: boolean;
 
   constructor(
     message: string,
-    opts?: { statusCode?: number; errorType?: string; isTimeout?: boolean },
+    opts?: {
+      statusCode?: number;
+      errorType?: string;
+      isTimeout?: boolean;
+      retryable?: boolean;
+    },
   ) {
     super(message);
     this.name = "ProviderError";
     this.statusCode = opts?.statusCode;
     this.errorType = opts?.errorType;
     this.isTimeout = opts?.isTimeout ?? false;
+    this.retryable = opts?.retryable;
   }
 }

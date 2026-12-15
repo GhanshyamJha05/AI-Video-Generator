@@ -1,7 +1,10 @@
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { UnauthorizedError } from "@/lib/errors";
-import { verifyAndParseFalWebhook } from "@/lib/providers/fal-webhook";
+import {
+  resetFalJwksCacheForTests,
+  verifyAndParseFalWebhook,
+} from "@/lib/providers/fal-webhook";
 
 function createSignedWebhookRequest(params: {
   requestId: string;
@@ -95,5 +98,37 @@ describe("fal.ai Ed25519 JWKS webhook verifier", () => {
         jwksKeys: [jwk],
       }),
     ).rejects.toBeInstanceOf(UnauthorizedError);
+  });
+
+  it("fetches and caches JWKS keys without hitting the network", async () => {
+    resetFalJwksCacheForTests();
+    const nowSeconds = 1_700_000_000;
+    const body = JSON.stringify({ request_id: "req-cached", status: "OK" });
+    const { bodyBytes, headers, jwk } = createSignedWebhookRequest({
+      requestId: "req-cached",
+      userId: "fal-user-1",
+      timestamp: String(nowSeconds),
+      body,
+    });
+
+    let jwksFetchCount = 0;
+    const mockFetch: typeof fetch = async () => {
+      jwksFetchCount += 1;
+      return new Response(JSON.stringify({ keys: [jwk] }), { status: 200 });
+    };
+
+    await verifyAndParseFalWebhook(bodyBytes, headers, {
+      nowSeconds,
+      expectedUserId: "fal-user-1",
+      fetchImpl: mockFetch,
+    });
+    await verifyAndParseFalWebhook(bodyBytes, headers, {
+      nowSeconds,
+      expectedUserId: "fal-user-1",
+      fetchImpl: mockFetch,
+    });
+
+    expect(jwksFetchCount).toBe(1);
+    resetFalJwksCacheForTests();
   });
 });

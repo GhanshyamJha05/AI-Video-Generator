@@ -110,6 +110,14 @@ function stageAspectClass(ratio: AspectRatioValue): string {
   }
 }
 
+async function readJsonSafe<T>(res: Response): Promise<T | null> {
+  try {
+    return (await res.json()) as T;
+  } catch {
+    return null;
+  }
+}
+
 export function ClipForgeStudio({
   initialUser,
   initialJobs,
@@ -152,30 +160,39 @@ export function ClipForgeStudio({
   const refreshJobs = useCallback(async () => {
     const res = await fetch("/api/jobs", { cache: "no-store" });
     if (!res.ok) return;
-    const data = (await res.json()) as { jobs: JobDto[]; balance: number };
+    const data = await readJsonSafe<{ jobs: JobDto[]; balance: number }>(res);
+    if (!data) return;
     setJobs(data.jobs);
     setUser((prev) => (prev ? { ...prev, balance: data.balance } : prev));
   }, []);
 
-  const activePollIds = useMemo(
+  const isSignedIn = Boolean(user);
+  const activePollKey = useMemo(
     () =>
       jobs
         .filter((j) => j.status === "queued" || j.status === "running")
-        .map((j) => j.id),
+        .map((j) => j.id)
+        .join(","),
     [jobs],
   );
 
   useEffect(() => {
-    if (!user || activePollIds.length === 0) {
+    if (!isSignedIn || !activePollKey) {
       return;
     }
 
-    const timer = setInterval(async () => {
-      for (const jobId of activePollIds) {
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const ids = activePollKey.split(",");
+
+    const pollOnce = async () => {
+      for (const jobId of ids) {
+        if (cancelled) return;
         try {
           const res = await fetch(`/api/jobs/${jobId}`, { cache: "no-store" });
           if (!res.ok) continue;
-          const data = (await res.json()) as { job: JobDto; balance: number };
+          const data = await readJsonSafe<{ job: JobDto; balance: number }>(res);
+          if (!data || cancelled) continue;
           setJobs((prev) =>
             prev.map((item) => (item.id === data.job.id ? data.job : item)),
           );
@@ -183,65 +200,70 @@ export function ClipForgeStudio({
             prev ? { ...prev, balance: data.balance } : prev,
           );
         } catch {
-          // Retry on next interval
+          // Retry on next cycle
         }
       }
-    }, 800);
+      if (!cancelled) {
+        timer = setTimeout(pollOnce, 800);
+      }
+    };
 
-    return () => clearInterval(timer);
-  }, [user, activePollIds]);
+    timer = setTimeout(pollOnce, 800);
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [isSignedIn, activePollKey]);
 
-  async function handleAuthSubmit(e: React.FormEvent) {
-    e.preventDefault();
+  async function authenticate(
+    endpoint: string,
+    payload?: Record<string, string>,
+    fallbackError = "Authentication failed",
+  ): Promise<boolean> {
     setAuthError(null);
     setAuthBusy(true);
     try {
-      const endpoint =
-        authMode === "login" ? "/api/auth/login" : "/api/auth/register";
       const res = await fetch(endpoint, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password }),
+        headers: payload ? { "Content-Type": "application/json" } : undefined,
+        body: payload ? JSON.stringify(payload) : undefined,
       });
-      const data = (await res.json()) as {
+      const data = await readJsonSafe<{
         user?: UserDto;
         error?: { message: string };
-      };
-      if (!res.ok || !data.user) {
-        setAuthError(data.error?.message ?? "Authentication failed");
-        return;
+      }>(res);
+      if (!res.ok || !data?.user) {
+        setAuthError(data?.error?.message ?? fallbackError);
+        return false;
       }
       setUser(data.user);
-      setEmail("");
-      setPassword("");
       await refreshJobs();
+      return true;
+    } catch {
+      setAuthError("Network error while signing in. Please try again.");
+      return false;
     } finally {
       setAuthBusy(false);
+    }
+  }
+
+  async function handleAuthSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    const endpoint =
+      authMode === "login" ? "/api/auth/login" : "/api/auth/register";
+    const ok = await authenticate(endpoint, { email, password });
+    if (ok) {
+      setEmail("");
+      setPassword("");
     }
   }
 
   async function handleDemoLogin() {
-    setAuthError(null);
-    setAuthBusy(true);
-    try {
-      const res = await fetch("/api/auth/demo", { method: "POST" });
-      const data = (await res.json()) as {
-        user?: UserDto;
-        error?: { message: string };
-      };
-      if (!res.ok || !data.user) {
-        setAuthError(data.error?.message ?? "Demo sign-in failed");
-        return;
-      }
-      setUser(data.user);
-      await refreshJobs();
-    } finally {
-      setAuthBusy(false);
-    }
+    await authenticate("/api/auth/demo", undefined, "Demo sign-in failed");
   }
 
   async function handleLogout() {
-    await fetch("/api/auth/logout", { method: "POST" });
+    await fetch("/api/auth/logout", { method: "POST" }).catch(() => undefined);
     setUser(null);
     setJobs([]);
     setActiveJobId(null);
@@ -257,12 +279,14 @@ export function ClipForgeStudio({
     try {
       const res = await fetch("/api/credits", { cache: "no-store" });
       if (res.ok) {
-        const data = (await res.json()) as {
+        const data = await readJsonSafe<{
           balance: number;
           entries: CreditEntryDto[];
-        };
-        setLedgerEntries(data.entries);
-        setUser((prev) => (prev ? { ...prev, balance: data.balance } : prev));
+        }>(res);
+        if (data) {
+          setLedgerEntries(data.entries);
+          setUser((prev) => (prev ? { ...prev, balance: data.balance } : prev));
+        }
       }
     } finally {
       setLedgerLoading(false);
@@ -279,12 +303,12 @@ export function ClipForgeStudio({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ prompt }),
       });
-      const data = (await res.json()) as {
+      const data = await readJsonSafe<{
         enhancedPrompt?: string;
         error?: { message: string };
-      };
-      if (!res.ok || !data.enhancedPrompt) {
-        setEnhanceError(data.error?.message ?? "Could not enhance prompt");
+      }>(res);
+      if (!res.ok || !data?.enhancedPrompt) {
+        setEnhanceError(data?.error?.message ?? "Could not enhance prompt");
         return;
       }
       setEnhancedPrompt(data.enhancedPrompt);
@@ -324,13 +348,13 @@ export function ClipForgeStudio({
           idempotencyKey,
         }),
       });
-      const data = (await res.json()) as {
+      const data = await readJsonSafe<{
         job?: JobDto;
         balance?: number;
         error?: { message: string };
-      };
-      if (!res.ok || !data.job) {
-        setSubmitError(data.error?.message ?? "Failed to create generation job");
+      }>(res);
+      if (!res.ok || !data?.job) {
+        setSubmitError(data?.error?.message ?? "Failed to create generation job");
         return;
       }
       pendingIdemKeyRef.current = null;
@@ -340,6 +364,8 @@ export function ClipForgeStudio({
       if (typeof data.balance === "number") {
         setUser((prev) => (prev ? { ...prev, balance: data.balance! } : prev));
       }
+    } catch {
+      setSubmitError("Network error while creating generation job. Please retry.");
     } finally {
       setSubmitting(false);
     }

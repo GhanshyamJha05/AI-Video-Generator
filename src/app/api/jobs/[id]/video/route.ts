@@ -3,7 +3,11 @@ import { requireAuth } from "@/lib/auth/session";
 import { NotFoundError } from "@/lib/errors";
 import { handleRouteError } from "@/lib/http";
 import { getOwnedJobOrThrow } from "@/lib/jobs/service";
-import { getStorage } from "@/lib/storage";
+import {
+  extensionForContentType,
+  getStorage,
+  normalizeVideoContentType,
+} from "@/lib/storage";
 
 export async function GET(
   request: NextRequest,
@@ -24,8 +28,9 @@ export async function GET(
     }
 
     const isDownload = request.nextUrl.searchParams.get("download") === "1";
-    const contentType = job.contentType ?? "video/mp4";
-    const ext = contentType === "video/webm" ? "webm" : contentType === "video/quicktime" ? "mov" : "mp4";
+    const contentType =
+      normalizeVideoContentType(job.contentType) ?? "video/mp4";
+    const ext = extensionForContentType(contentType);
     const body = new Blob([new Uint8Array(bytes)], { type: contentType });
 
     return new NextResponse(body, {
